@@ -1,8 +1,10 @@
 package com.agrimax.ai.controller;
 
 import com.agrimax.ai.dto.request.VoiceCommandRequest;
+import com.agrimax.ai.rag.service.RagPipelineService;
 import com.agrimax.ai.service.CommandRouterService;
 import com.agrimax.ai.service.IntentDetectionService;
+import com.agrimax.ai.service.ResponseLocalizerService;
 import com.agrimax.ai.service.SpeechToTextService;
 import com.agrimax.ai.tts.VoiceResponseEnricher;
 import com.agrimax.common.dto.ApiResponse;
@@ -31,6 +33,8 @@ public class VoiceController {
     private final IntentDetectionService intentService;
     private final CommandRouterService routerService;
     private final VoiceResponseEnricher voiceEnricher;
+    private final RagPipelineService ragPipelineService;
+    private final ResponseLocalizerService responseLocalizerService;
 
     @PostMapping("/command")
     public ResponseEntity<ApiResponse<Map<String, Object>>> processVoiceCommand(
@@ -64,10 +68,14 @@ public class VoiceController {
                 intent.intent(), intent.confidence(), intent.language(),
                 role != null ? role : "ANON", sessionId);
 
-        // Step 4: Inject session + context
+        // Step 4: Inject session + context + detected language
+        String effectiveLang = responseLocalizerService.normalizeLang(intent.language());
+
         Map<String, Object> params = new HashMap<>(
                 intent.parameters() != null ? intent.parameters() : Map.of());
         params.put("sessionId", sessionId);
+        params.put("raw_text", transcript);
+        params.put("language", effectiveLang);
 
         if (request.contextPostId() != null && !request.contextPostId().isBlank()) {
             params.put("postId", request.contextPostId());
@@ -80,20 +88,39 @@ public class VoiceController {
         }
 
         VoiceIntent enriched = new VoiceIntent(
-                intent.intent(), params, intent.language(), intent.confidence());
+                intent.intent(), params, effectiveLang, intent.confidence());
 
         // Step 5: Route
         CommandResult result = routerService.route(enriched, userId);
+
+        // Step 5b: Localize spoken response to detected language
+        String spokenText = responseLocalizerService.localize(result, effectiveLang);
+
+        // Step 5c: Persist turn & distill RAG memory
+        ragPipelineService.recordTurnAndMemorize(
+                sessionId, userId, transcript,
+                result.messageEn(), result.messageUr(),
+                intent.intent(), effectiveLang);
 
         // Step 6: Build response
         Map<String, Object> responseData = new HashMap<>();
         responseData.put("intent", intent.intent());
         responseData.put("confidence", intent.confidence());
-        responseData.put("language", intent.language());
+        responseData.put("language", effectiveLang);
+        responseData.put("detectedLanguage", effectiveLang);
+        responseData.put("spokenText", spokenText);
+        responseData.put("messageLocalized", spokenText);
         responseData.put("uiAction", toUiActionMap(result.uiAction()));
 
-        // 🆕 Expose role + preferredMode so frontend can adapt UI
-        responseData.put("userRole", role != null ? role : "ANONYMOUS");
+        // Expose role + preferredMode so frontend can adapt UI
+        String effectiveUserRole = role;
+        if ((effectiveUserRole == null || effectiveUserRole.isBlank())
+                && result.data() instanceof Map<?, ?> dataMap
+                && dataMap.get("role") instanceof String resolvedRole
+                && !resolvedRole.isBlank()) {
+            effectiveUserRole = resolvedRole;
+        }
+        responseData.put("userRole", effectiveUserRole != null ? effectiveUserRole : "ANONYMOUS");
         responseData.put("preferredMode", preferredMode != null ? preferredMode : "VOICE");
 
         if (result.data() != null) {
@@ -101,8 +128,7 @@ public class VoiceController {
         }
 
         // Step 7: TTS
-        var audio = voiceEnricher.enrich(
-                result.messageUr(), result.messageEn(), intent.language());
+        var audio = voiceEnricher.enrichText(spokenText, effectiveLang);
         if (audio.available()) {
             responseData.put("audio", Map.of(
                     "base64", audio.audioBase64(),
@@ -122,6 +148,36 @@ public class VoiceController {
                         .messageEn(result.messageEn())
                         .messageUr(result.messageUr())
                         .build());
+    }
+
+    @PostMapping("/tts")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> synthesizeSpeech(
+            @RequestBody Map<String, String> body) {
+        String text = body != null ? body.get("text") : null;
+        String language = body != null ? body.getOrDefault("language", "en") : "en";
+        if (text == null || text.isBlank()) {
+            return ResponseEntity.badRequest().body(
+                    ApiResponse.error("EMPTY_TEXT", "Text is required for TTS", "آواز کے لیے متن درکار ہے"));
+        }
+
+        String normLang = responseLocalizerService.normalizeLang(language);
+        var audio = voiceEnricher.enrichText(text, normLang);
+        if (!audio.available()) {
+            return ResponseEntity.ok(ApiResponse.error(
+                    "TTS_UNAVAILABLE",
+                    "Server TTS is currently unavailable",
+                    "سرور آواز اس وقت دستیاب نہیں ہے"));
+        }
+
+        return ResponseEntity.ok(ApiResponse.success(
+                Map.of(
+                        "base64", audio.audioBase64(),
+                        "format", audio.format(),
+                        "voiceId", audio.voiceId()
+                ),
+                "Audio ready",
+                "آواز تیار ہے"
+        ));
     }
 
     private Map<String, Object> toUiActionMap(UIAction uiAction) {

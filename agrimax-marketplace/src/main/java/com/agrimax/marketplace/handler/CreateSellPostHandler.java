@@ -62,50 +62,62 @@ public class CreateSellPostHandler implements CommandHandler {
             );
         }
 
-        // 3. Extract quantity
+        // 3. Resolve Urdu crop display name if available for natural prompts
+        String displayEn = cropName;
+        String displayUr = cropName;
+        Crop matchedCrop = null;
+        try {
+            matchedCrop = cropService.findCropByName(cropName);
+            if (matchedCrop != null) {
+                if (matchedCrop.getNameEn() != null) displayEn = matchedCrop.getNameEn();
+                if (matchedCrop.getNameUr() != null && !matchedCrop.getNameUr().isBlank()) {
+                    displayUr = matchedCrop.getNameUr();
+                }
+            }
+        } catch (ResourceNotFoundException ignored) {}
+
+        // 4. Extract quantity
         BigDecimal quantity = toBigDecimal(parameters.get("quantity"));
 
         if (quantity == null || quantity.compareTo(BigDecimal.ZERO) <= 0) {
             return CommandResult.failWithAction(
-                    "How much " + cropName + " do you want to sell? Please mention the quantity.",
-                    cropName + " کتنا بیچنا چاہتے ہیں؟ براہ کرم مقدار بتائیں۔",
-                    UIAction.navigate("/marketplace/sell")
+                    "How much " + displayEn + " do you want to sell? Please mention the quantity.",
+                    displayUr + " کتنا بیچنا چاہتے ہیں؟ براہ کرم مقدار بتائیں۔",
+                    UIAction.navigate("/marketplace/sell", Map.of("crop", displayEn))
             );
         }
 
-        // 4. Extract price
+        // 5. Extract price
         BigDecimal price = toBigDecimal(parameters.get("price"));
 
         if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
             return CommandResult.failWithAction(
-                    "What price do you want for your " + cropName + "? Please mention the price.",
-                    cropName + " کی کیا قیمت چاہیے؟ براہ کرم قیمت بتائیں۔",
-                    UIAction.navigate("/marketplace/sell")
+                    "What price do you want for your " + displayEn + "? Please mention the price.",
+                    displayUr + " کی کیا قیمت چاہیے؟ براہ کرم قیمت بتائیں۔",
+                    UIAction.navigate("/marketplace/sell", Map.of("crop", displayEn))
             );
         }
 
-        // 5. Extract unit (defaults to kg)
+        // 6. Extract unit (defaults to kg)
         String unit = str(parameters.getOrDefault("unit", "kg"));
 
         if (unit == null || unit.isBlank()) {
             unit = "kg";
         }
 
-        // 6. Find crop in catalog
-        Crop crop;
-
-        try {
-            crop = cropService.findCropByName(cropName);
-
-        } catch (ResourceNotFoundException e) {
-
-            log.warn("Crop not found for sell post: {}", cropName);
-
-            return CommandResult.failWithAction(
-                    "Sorry, I don't have data for " + cropName + ". Try wheat, rice, cotton, or corn.",
-                    "معذرت، " + cropName + " کا ڈیٹا نہیں ہے۔ گندم، چاول، کپاس، یا مکئی بولیں۔",
-                    UIAction.navigate("/marketplace/sell")
-            );
+        // 7. Find crop in catalog
+        Crop crop = matchedCrop;
+        if (crop == null) {
+            try {
+                crop = cropService.findCropByName(cropName);
+            } catch (ResourceNotFoundException e) {
+                log.warn("Crop not found for sell post: {}", cropName);
+                return CommandResult.failWithAction(
+                        "Sorry, I don't have data for " + cropName + ". Try wheat, rice, cotton, or corn.",
+                        "معذرت، " + cropName + " کا ڈیٹا نہیں ہے۔ گندم، چاول، کپاس، یا مکئی بولیں۔",
+                        UIAction.navigate("/marketplace/sell")
+                );
+            }
         }
 
         // 7. Create sell post

@@ -109,6 +109,9 @@ public class User implements UserDetails {
     @Column(name = "updated_at")
     private Instant updatedAt;
 
+    @Column(name = "voice_pin_hash", length = 128)
+    private String voicePinHash;
+
     // ═══════════════════════════════════════════════════════════
     // UserDetails contract
     // ═══════════════════════════════════════════════════════════

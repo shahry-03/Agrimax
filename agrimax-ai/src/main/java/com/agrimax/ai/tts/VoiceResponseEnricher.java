@@ -26,6 +26,13 @@ public class VoiceResponseEnricher {
      */
     public AudioPayload enrich(String messageUr, String messageEn, String language) {
         String text = "en".equalsIgnoreCase(language) ? messageEn : messageUr;
+        return enrichText(text, language);
+    }
+
+    /**
+     * Synthesize pre-localized text in the specified target language.
+     */
+    public AudioPayload enrichText(String text, String language) {
         if (text == null || text.isBlank()) return AudioPayload.none();
 
         try {

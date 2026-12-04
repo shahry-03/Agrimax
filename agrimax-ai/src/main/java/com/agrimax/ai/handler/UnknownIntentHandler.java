@@ -31,6 +31,7 @@ public class UnknownIntentHandler implements CommandHandler {
     @Override
     public CommandResult handle(Map<String, Object> parameters, UUID userId) {
         String rawText = (String) parameters.getOrDefault("raw_text", "");
+        String targetLanguage = (String) parameters.getOrDefault("language", "en");
 
         // Get sessionId from parameters, with userId fallback
         String sessionId = (String) parameters.get("sessionId");
@@ -41,13 +42,24 @@ public class UnknownIntentHandler implements CommandHandler {
                     : "anonymous";
         }
 
-        log.info("Handling UNKNOWN intent for text: \"{}\"", rawText);
+        log.info("Handling UNKNOWN intent for text: \"{}\" (lang={})", rawText, targetLanguage);
 
         try {
             String[] response = geminiChatService.getHelpResponse(
                     rawText,
-                    sessionId
+                    sessionId,
+                    userId,
+                    targetLanguage
             );
+
+            if (response.length >= 3 && response[2] != null && !response[2].isBlank()
+                    && !"en".equalsIgnoreCase(targetLanguage) && !"ur".equalsIgnoreCase(targetLanguage)) {
+                return CommandResult.ok(
+                        response[1],
+                        response[0],
+                        Map.of("messageLocalized", response[2], "language", targetLanguage)
+                );
+            }
 
             // Success: No navigation action required
             return CommandResult.ok(

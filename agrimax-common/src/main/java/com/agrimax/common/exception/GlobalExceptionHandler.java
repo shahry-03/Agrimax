@@ -21,15 +21,25 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiResponse<Void>> handleNotFound(ResourceNotFoundException ex) {
         log.warn("Resource not found: {}", ex.getMessage());
+        String detailEn = (ex.getMessage() != null && !ex.getMessage().isBlank())
+                ? ex.getMessage() : "Resource not found";
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(ApiResponse.error(ex.getMessage(), "Resource not found", "معلومات نہیں ملی"));
+                .body(ApiResponse.error("NOT_FOUND", detailEn, "معلومات نہیں ملی"));
     }
 
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(BadRequestException ex) {
         log.warn("Bad request: {}", ex.getMessage());
+        String detailEn = (ex.getMessage() != null && !ex.getMessage().isBlank())
+                ? ex.getMessage() : "Invalid request";
+        String lower = detailEn.toLowerCase();
+        String detailUr = lower.contains("insufficient")
+                ? "والیٹ میں رقم ناکافی ہے۔ براہ کرم پہلے والیٹ ریچارج کریں۔"
+                : (lower.contains("cannot accept") || lower.contains("sold") || lower.contains("not active"))
+                ? "یہ بولی یا پوسٹ اب قبول کرنے کے قابل نہیں ہے۔"
+                : "غلط درخواست";
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(ApiResponse.error(ex.getMessage(), "Invalid request", "غلط درخواست"));
+                .body(ApiResponse.error("BAD_REQUEST", detailEn, detailUr));
     }
 
     @ExceptionHandler(UnauthorizedException.class)

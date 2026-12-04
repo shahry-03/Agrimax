@@ -27,6 +27,9 @@ public class Wallet {
     @Column(name = "is_active") @Builder.Default
     private Boolean isActive = true;
 
+    @Version
+    private Long version;
+
     @CreationTimestamp @Column(name = "created_at", updatable = false)
     private Instant createdAt;
 

@@ -1,5 +1,7 @@
 package com.agrimax.marketplace.service;
 
+import com.agrimax.common.event.EscrowStatusChangedEvent;
+import com.agrimax.fintech.entity.Escrow;
 import com.agrimax.fintech.service.EscrowService;
 import com.agrimax.marketplace.entity.Deal;
 import com.agrimax.marketplace.entity.SellPost;
@@ -14,6 +16,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -95,6 +99,35 @@ class DealServiceTest {
         verify(escrowService).refund(dealId);
         verify(sellPostRepository).save(sellPost);
         assertEquals("ACTIVE", sellPost.getStatus());
+        verify(eventPublisher).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void testGetDealsReconcilesAlreadyReleasedEscrow() {
+        when(dealRepository.findBySellerIdOrBuyerIdOrderByCreatedAtDesc(sellerId, sellerId))
+                .thenReturn(List.of(pendingDeal));
+        when(escrowService.getEscrowForDeal(dealId)).thenReturn(
+                Escrow.builder().dealId(dealId).status("RELEASED").releasedAt(Instant.now()).build());
+        when(dealRepository.save(any(Deal.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        List<Deal> deals = dealService.getDealsForUser(sellerId);
+
+        assertEquals(1, deals.size());
+        assertEquals("COMPLETED", deals.get(0).getStatus());
+        assertEquals("RELEASED", deals.get(0).getEscrowStatus());
+        verify(dealRepository).save(pendingDeal);
+    }
+
+    @Test
+    void testOnEscrowStatusChangedCompletesPendingDeal() {
+        when(dealRepository.findById(dealId)).thenReturn(Optional.of(pendingDeal));
+        when(dealRepository.save(any(Deal.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        dealService.onEscrowStatusChanged(new EscrowStatusChangedEvent(
+                dealId, "RELEASED", buyerId, sellerId, new BigDecimal("2900"), Instant.now()));
+
+        assertEquals("COMPLETED", pendingDeal.getStatus());
+        assertNotNull(pendingDeal.getCompletedAt());
         verify(eventPublisher).publishEvent(any(Object.class));
     }
 }

@@ -1,21 +1,21 @@
 package com.agrimax.ai.service;
 
 import com.agrimax.ai.llm.HybridLlmService;
+import com.agrimax.ai.rag.dto.RagContext;
+import com.agrimax.ai.rag.service.RagPipelineService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
-import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
- * High-level AI chat service — delegates to HybridLlmService (Gemini + Groq).
- * Handles:
- * - Help responses for UNKNOWN intent
- * - Daily agricultural tips
- * - Personalized farming advice
+ * High-level AI chat service — delegates to HybridLlmService (Gemini + Groq)
+ * enriched with persistent Hybrid RAG context and conversation memory.
  */
 @Slf4j
 @Service
@@ -23,17 +23,17 @@ public class GeminiChatService {
 
     private final HybridLlmService llm;
     private final ObjectMapper objectMapper;
+    private final RagPipelineService ragPipelineService;
 
     private static final String HELP_SYSTEM_PROMPT = """
-            You are AgriMax AI, a helpful agricultural assistant for Pakistani farmers.
-            When a farmer says something you don't understand or that's not about farming,
-            respond warmly in BOTH Urdu (Roman script) and English.
-            
+            You are AgriMax AI, a helpful agricultural assistant for Pakistani farmers and buyers.
+            Answer questions using the retrieved Project & Farming Knowledge and Recent Conversation History below whenever relevant, remembering earlier turns and user facts.
+            Respond warmly in BOTH Urdu (Roman or Urdu script) and English.
+
             Format your response as JSON:
-            {"urdu": "Urdu Roman response here", "english": "English response here"}
-            
-            Keep responses short (1-2 sentences), friendly, and farmer-appropriate.
-            Suggest what the farmer can ask about: crop prices, selling crops, wallet balance.
+            {"urdu": "Urdu response here", "english": "English response here"}
+
+            Keep responses concise (1-3 sentences), accurate, and farmer-appropriate.
             """;
 
     private static final String TIP_SYSTEM_PROMPT = """
@@ -53,26 +53,69 @@ public class GeminiChatService {
             }
             """.formatted(LocalDate.now());
 
-    public GeminiChatService(HybridLlmService llm, ObjectMapper objectMapper) {
+    @Autowired
+    public GeminiChatService(
+            HybridLlmService llm,
+            ObjectMapper objectMapper,
+            RagPipelineService ragPipelineService) {
         this.llm = llm;
         this.objectMapper = objectMapper;
+        this.ragPipelineService = ragPipelineService;
+    }
+
+    public GeminiChatService(HybridLlmService llm, ObjectMapper objectMapper) {
+        this(llm, objectMapper, null);
     }
 
     // ══════════════════════════════════════════════════════════
-    // PUBLIC API (signatures unchanged — handlers not affected)
+    // PUBLIC API
     // ══════════════════════════════════════════════════════════
 
     public String[] getHelpResponse(String userText, String sessionId) {
-        log.info("Getting help response for: \"{}\"", userText);
+        return getHelpResponse(userText, sessionId, null);
+    }
+
+    public String[] getHelpResponse(String userText, String sessionId, UUID userId) {
+        String[] res = getHelpResponse(userText, sessionId, userId, null);
+        return new String[]{res[0], res[1]};
+    }
+
+    /**
+     * Returns {urdu, english, localized} matching {@code targetLanguage}.
+     */
+    public String[] getHelpResponse(String userText, String sessionId, UUID userId, String targetLanguage) {
+        log.info("Getting RAG-enriched help response for: \"{}\" (lang={})", userText, targetLanguage);
         try {
-            String content = llm.chat(HELP_SYSTEM_PROMPT, userText, 0.7, 150);
+            RagContext rag = ragPipelineService != null
+                    ? ragPipelineService.retrieveContext(userText, userId, sessionId, 5)
+                    : RagContext.empty();
+
+            String prompt = HELP_SYSTEM_PROMPT;
+            boolean extraLang = isExtraLanguage(targetLanguage);
+            if (extraLang) {
+                prompt = prompt + "\n\nCRITICAL: The user spoke in " + describeLanguage(targetLanguage)
+                        + ". Also include a \"localized\" field in your JSON containing your natural reply in "
+                        + describeLanguage(targetLanguage) + " script: "
+                        + "{\"urdu\": \"...\", \"english\": \"...\", \"localized\": \"...\"}";
+            }
+            if (!rag.formattedPromptBlock().isBlank()) {
+                prompt = prompt + "\n\n" + rag.formattedPromptBlock();
+            }
+
+            String content = llm.chat(prompt, userText, 0.7, 380);
             JsonNode node = objectMapper.readTree(content);
             String urdu = node.has("urdu") ? node.get("urdu").asText() : getFallbackUrdu();
             String english = node.has("english") ? node.get("english").asText() : getFallbackEnglish();
-            return new String[]{urdu, english};
+            String localized = extraLang && node.has("localized")
+                    ? node.get("localized").asText()
+                    : ("en".equalsIgnoreCase(targetLanguage) ? english : urdu);
+            return new String[]{urdu, english, localized};
         } catch (Exception e) {
             log.warn("Help response failed ({}), using template", e.getMessage());
-            return new String[]{getFallbackUrdu(), getFallbackEnglish()};
+            String ur = getFallbackUrdu();
+            String en = getFallbackEnglish();
+            String loc = "en".equalsIgnoreCase(targetLanguage) ? en : ur;
+            return new String[]{ur, en, loc};
         }
     }
 
@@ -95,46 +138,113 @@ public class GeminiChatService {
     }
 
     public String[] getFarmingAdvice(String userQuery, String cropName, Map<String, Object> context) {
-        log.info("Getting farming advice | crop={} | contextKeys={}", cropName, context.keySet());
+        return getFarmingAdvice(userQuery, cropName, context, null, null);
+    }
+
+    public String[] getFarmingAdvice(
+            String userQuery,
+            String cropName,
+            Map<String, Object> context,
+            UUID userId,
+            String sessionId) {
+        String[] res = getFarmingAdvice(userQuery, cropName, context, userId, sessionId, null);
+        return new String[]{res[0], res[1]};
+    }
+
+    /**
+     * Returns {urdu, english, localized} tailored to {@code targetLanguage}.
+     */
+    public String[] getFarmingAdvice(
+            String userQuery,
+            String cropName,
+            Map<String, Object> context,
+            UUID userId,
+            String sessionId,
+            String targetLanguage) {
+        log.info("Getting farming advice | crop={} | lang={} | contextKeys={}", cropName, targetLanguage, context.keySet());
 
         StringBuilder contextStr = new StringBuilder();
         context.forEach((k, v) -> contextStr.append("- ").append(k).append(": ").append(v).append("\n"));
+
+        String ragQuery = userQuery + (cropName != null && !cropName.isBlank() ? " " + cropName : "");
+        RagContext rag = ragPipelineService != null
+                ? ragPipelineService.retrieveContext(ragQuery, userId, sessionId, 5)
+                : RagContext.empty();
+
+        if (!rag.sourceTitles().isEmpty()) {
+            context.put("ragSources", rag.sourceTitles());
+        }
+
+        String ragSection = rag.formattedPromptBlock().isBlank()
+                ? ""
+                : "\n\n" + rag.formattedPromptBlock();
+
+        boolean extraLang = isExtraLanguage(targetLanguage);
+        String localizedRule = extraLang
+                ? "\n                8. Also include a \"localized\" field with your advice written naturally in " + describeLanguage(targetLanguage) + " script"
+                : "";
+        String localizedJsonField = extraLang
+                ? "\n                  \"localized\": \"Advice in " + describeLanguage(targetLanguage) + " (2-3 sentences)\","
+                : "";
 
         String systemPrompt = """
                 You are an experienced agricultural advisor for Pakistani farmers with 20+ years
                 of experience. You provide PRACTICAL, ACTIONABLE advice in simple language.
 
                 === Farmer's Context ===
-                %s
+                %s%s
 
                 === Response Guidelines ===
                 1. Give SPECIFIC advice, not generic tips
                 2. Mention current prices if available in context
-                3. Consider the current season (%s)
+                3. Consider the current season (%s) and any remembered user/project context
                 4. Recommend concrete actions (e.g., "wait 2 weeks", "sell now", "irrigate daily")
                 5. Warn about common risks (weather, pests, price drops)
                 6. Keep response SHORT (2-3 sentences, farmer-friendly)
-                7. If Urdu Roman requested, use Urdu Roman script (not Devanagari)
+                7. If Urdu Roman requested, use Urdu Roman script (not Devanagari)%s
 
                 === Response Format (JSON only) ===
-                {
+                {%s
                   "urdu": "Urdu Roman advice (2-3 sentences)",
                   "english": "English advice (2-3 sentences)",
                   "confidence": 0.0-1.0,
                   "actionable": true
                 }
-                """.formatted(contextStr.toString(), context.getOrDefault("season", "unknown"));
+                """.formatted(contextStr.toString(), ragSection, context.getOrDefault("season", "unknown"), localizedRule, localizedJsonField);
 
         try {
-            String content = llm.chat(systemPrompt, userQuery, 0.7, 300);
+            String content = llm.chat(systemPrompt, userQuery, 0.7, 450);
             JsonNode node = objectMapper.readTree(content);
             String urdu = node.has("urdu") ? node.get("urdu").asText() : getFallbackAdviceUrdu();
             String english = node.has("english") ? node.get("english").asText() : getFallbackAdviceEnglish();
-            return new String[]{urdu, english};
+            String localized = extraLang && node.has("localized")
+                    ? node.get("localized").asText()
+                    : ("en".equalsIgnoreCase(targetLanguage) ? english : urdu);
+            return new String[]{urdu, english, localized};
         } catch (Exception e) {
             log.warn("Farming advice failed ({}), using template", e.getMessage());
-            return new String[]{getFallbackAdviceUrdu(), getFallbackAdviceEnglish()};
+            String ur = getFallbackAdviceUrdu();
+            String en = getFallbackAdviceEnglish();
+            String loc = "en".equalsIgnoreCase(targetLanguage) ? en : ur;
+            return new String[]{ur, en, loc};
         }
+    }
+
+    private boolean isExtraLanguage(String targetLanguage) {
+        if (targetLanguage == null || targetLanguage.isBlank()) return false;
+        String lower = targetLanguage.trim().toLowerCase();
+        return !"en".equals(lower) && !"ur".equals(lower);
+    }
+
+    private String describeLanguage(String code) {
+        if (code == null) return "English";
+        return switch (code.trim().toLowerCase()) {
+            case "sd" -> "Sindhi (سنڌي)";
+            case "pa" -> "Punjabi (Shahmukhi)";
+            case "ps" -> "Pashto (پښتو)";
+            case "ur" -> "Urdu (اردو)";
+            default -> "English";
+        };
     }
 
     // ══════════════════════════════════════════════════════════

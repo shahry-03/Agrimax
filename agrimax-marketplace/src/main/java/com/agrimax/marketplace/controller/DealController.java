@@ -20,7 +20,7 @@ public class DealController {
     private final DealService dealService;
 
     @GetMapping
-    @Transactional(readOnly = true)
+    @Transactional
     public ResponseEntity<ApiResponse<List<Deal>>> getMyDeals(Principal principal) {
         UUID userId = UUID.fromString(principal.getName());
         return ResponseEntity.ok(ApiResponse.success(
@@ -29,7 +29,7 @@ public class DealController {
     }
 
     @GetMapping("/{id}")
-    @Transactional(readOnly = true)
+    @Transactional
     public ResponseEntity<ApiResponse<Deal>> getDeal(
             @PathVariable UUID id, Principal principal) {
         UUID userId = UUID.fromString(principal.getName());

@@ -6,6 +6,7 @@ import com.agrimax.fintech.entity.Wallet;
 import com.agrimax.fintech.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import java.security.Principal;
 import java.util.List;
@@ -22,10 +23,11 @@ public class WalletController {
     public ResponseEntity<ApiResponse<Wallet>> getBalance(Principal principal) {
         UUID userId = UUID.fromString(principal.getName());
         return ResponseEntity.ok(ApiResponse.success(
-                walletService.getWallet(userId), "Wallet loaded", "والیٹ لوڈ ہوگیا"));
+                walletService.getOrCreateWallet(userId), "Wallet loaded", "والیٹ لوڈ ہوگیا"));
     }
 
     @GetMapping("/transactions")
+    @Transactional(readOnly = true)
     public ResponseEntity<ApiResponse<List<Transaction>>> getTransactions(Principal principal) {
         UUID userId = UUID.fromString(principal.getName());
         return ResponseEntity.ok(ApiResponse.success(

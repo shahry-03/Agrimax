@@ -46,20 +46,26 @@ public class RecommendationHandler implements CommandHandler {
     public CommandResult handle(Map<String, Object> parameters, UUID userId) {
         String cropName = str(parameters.get("crop"));
         String topic = str(parameters.getOrDefault("topic", "general"));
+        String targetLanguage = str(parameters.getOrDefault("language", "en"));
+        String sessionId = str(parameters.get("sessionId"));
+        if (sessionId == null || sessionId.isBlank()) {
+            sessionId = userId != null ? userId.toString() : "anonymous";
+        }
+        String rawText = str(parameters.get("raw_text"));
 
         // Build user context (personalized advice)
         Map<String, Object> userContext = buildUserContext(userId, cropName);
 
         // Build enriched prompt for Gemini
-        String userQuery = buildUserQuery(cropName, topic, userContext);
+        String userQuery = buildUserQuery(cropName, topic, rawText);
 
-        log.info("Recommendation request | crop={} | topic={} | user={} | contextKeys={}",
-                cropName, topic, userId, userContext.keySet());
+        log.info("Recommendation request | crop={} | topic={} | lang={} | user={} | contextKeys={}",
+                cropName, topic, targetLanguage, userId, userContext.keySet());
 
         try {
-            // Call Gemini with farming-advice-specific prompt
+            // Call Gemini with farming-advice-specific prompt + RAG context
             String[] response = geminiChatService.getFarmingAdvice(
-                    userQuery, cropName, userContext
+                    userQuery, cropName, userContext, userId, sessionId, targetLanguage
             );
 
             Map<String, Object> data = new HashMap<>();
@@ -68,26 +74,26 @@ public class RecommendationHandler implements CommandHandler {
             data.put("contextUsed", userContext.keySet());
             data.put("adviceEn", response[1]);
             data.put("adviceUr", response[0]);
+            if (response.length >= 3 && response[2] != null && !response[2].isBlank()
+                    && !"en".equalsIgnoreCase(targetLanguage) && !"ur".equalsIgnoreCase(targetLanguage)) {
+                data.put("messageLocalized", response[2]);
+            }
 
-            // Success: Return advice with navigation action
+            // Stay in-place with advice card (avoid navigating to non-existent /advice route)
             return CommandResult.okWithAction(
                     response[1],
                     response[0],
-                    UIAction.navigate("/advice", Map.of(
-                            "crop", cropName != null ? cropName : "",
-                            "topic", topic
-                    )),
+                    UIAction.none(),
                     data
             );
 
         } catch (Exception e) {
             log.error("Farming advice failed: {}", e.getMessage(), e);
 
-            // Exception: Navigate to advice page
             return CommandResult.failWithAction(
                     "Could not generate advice right now. Please try again.",
                     "ابھی مشورہ نہیں دے سکتا۔ دوبارہ کوشش کریں۔",
-                    UIAction.navigate("/advice")
+                    UIAction.none()
             );
         }
     }
@@ -160,10 +166,13 @@ public class RecommendationHandler implements CommandHandler {
     private String buildUserQuery(
             String cropName,
             String topic,
-            Map<String, Object> context
+            String rawText
     ) {
         StringBuilder sb = new StringBuilder();
 
+        if (rawText != null && !rawText.isBlank()) {
+            sb.append(rawText.trim()).append(". ");
+        }
         if (cropName != null) {
             sb.append("Farmer is asking about ")
                     .append(cropName)

@@ -11,6 +11,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.time.Duration;
+import java.time.Instant;
+
 /**
  * Azure Cognitive Services TTS provider — PRIMARY.
  *
@@ -34,11 +37,14 @@ public class AzureTtsProvider implements TtsProvider {
     private static final String VOICE_EN_FEMALE = "en-US-JennyNeural";
     private static final String VOICE_EN_MALE   = "en-US-GuyNeural";
 
+    private static final Duration AUTH_COOLDOWN = Duration.ofMinutes(15);
+
     private final RestClient restClient;
     private final String defaultVoiceUr;
     private final String defaultVoiceEn;
     private final String outputFormat;
     private final boolean enabled;
+    private volatile Instant authCooldownUntil = null;
 
     public AzureTtsProvider(
             @Value("${agrimax.ai.tts.azure.api-key:}") String apiKey,
@@ -71,11 +77,23 @@ public class AzureTtsProvider implements TtsProvider {
 
     @Override public String getName() { return NAME; }
     @Override public int getPriority() { return PRIORITY; }
-    @Override public boolean isAvailable() { return enabled; }
+    @Override public boolean isAvailable() { return enabled && !isInAuthCooldown(); }
+
+    private boolean isInAuthCooldown() {
+        Instant until = authCooldownUntil;
+        if (until == null) return false;
+        if (Instant.now().isAfter(until)) {
+            authCooldownUntil = null;
+            return false;
+        }
+        return true;
+    }
 
     @Override
     public boolean supportsLanguage(String language) {
-        return "ur".equalsIgnoreCase(language) || "en".equalsIgnoreCase(language);
+        return "ur".equalsIgnoreCase(language)
+                || "en".equalsIgnoreCase(language)
+                || "sd".equalsIgnoreCase(language);
     }
 
     @Override
@@ -121,7 +139,13 @@ public class AzureTtsProvider implements TtsProvider {
         } catch (RestClientResponseException e) {
             int status = e.getStatusCode().value();
             String body = e.getResponseBodyAsString();
-            log.error("[Azure TTS] HTTP {}: {}", status, truncate(body));
+            if (status == 401 || status == 403) {
+                authCooldownUntil = Instant.now().plus(AUTH_COOLDOWN);
+                log.warn("[Azure TTS] Auth failed (HTTP {}) — disabling Azure TTS for {}m and falling back",
+                        status, AUTH_COOLDOWN.toMinutes());
+            } else {
+                log.error("[Azure TTS] HTTP {}: {}", status, truncate(body));
+            }
             throw new TtsException("Azure TTS failed (HTTP " + status + ")", e);
         } catch (TtsException e) {
             throw e;
@@ -138,8 +162,8 @@ public class AzureTtsProvider implements TtsProvider {
         if (request.voiceId() != null && !request.voiceId().isBlank()) {
             return request.voiceId();
         }
-        // 2. Gender hint
-        if (request.isUrdu()) {
+        // 2. Gender hint (Urdu & Sindhi Arabic-script share ur-PK neural voice fallback)
+        if (request.isUrdu() || "sd".equalsIgnoreCase(request.language())) {
             return "male".equalsIgnoreCase(request.gender()) ? VOICE_UR_MALE : defaultVoiceUr;
         }
         return "male".equalsIgnoreCase(request.gender()) ? VOICE_EN_MALE : defaultVoiceEn;

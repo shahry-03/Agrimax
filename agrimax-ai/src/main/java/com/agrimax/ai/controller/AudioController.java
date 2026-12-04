@@ -2,8 +2,11 @@ package com.agrimax.ai.controller;
 
 import com.agrimax.ai.dto.request.AudioInput;
 import com.agrimax.ai.dto.response.TranscriptionResult;
+import com.agrimax.ai.rag.service.RagPipelineService;
 import com.agrimax.ai.service.CommandRouterService;
 import com.agrimax.ai.service.IntentDetectionService;
+import com.agrimax.ai.service.LanguageDetector;
+import com.agrimax.ai.service.ResponseLocalizerService;
 import com.agrimax.ai.service.SpeechToTextService;
 import com.agrimax.ai.tts.VoiceResponseEnricher;
 import com.agrimax.common.dto.ApiResponse;
@@ -33,13 +36,16 @@ public class AudioController {
     private final IntentDetectionService intentService;
     private final CommandRouterService routerService;
     private final VoiceResponseEnricher voiceEnricher;
+    private final RagPipelineService ragPipelineService;
+    private final LanguageDetector languageDetector;
+    private final ResponseLocalizerService responseLocalizerService;
 
     @PostMapping(value = "/audio", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<Map<String, Object>>> processAudioCommand(
             @RequestParam("audio") MultipartFile audio,
             @RequestParam(value = "sessionId", required = false) String sessionId,
             @RequestParam(value = "languageHint", required = false) String languageHint,
-            @AuthenticationPrincipal User user) {   // 🆕
+            @AuthenticationPrincipal User user) {
 
         try {
             if (audio.isEmpty()) {
@@ -48,9 +54,12 @@ public class AudioController {
                                 "Audio file is empty", "آڈیو فائل خالی ہے"));
             }
 
+            String cleanHint = (languageHint == null || languageHint.isBlank()
+                    || "auto".equalsIgnoreCase(languageHint)) ? null : languageHint.trim();
+
             AudioInput input = new AudioInput(
                     audio.getBytes(), audio.getOriginalFilename(),
-                    audio.getContentType(), languageHint);
+                    audio.getContentType(), cleanHint);
 
             // Step 1: STT
             TranscriptionResult transcription = sttService.transcribeAudio(input);
@@ -71,7 +80,11 @@ public class AudioController {
                         : "anonymous-" + UUID.randomUUID();
             }
 
-            // Step 3: Intent (role-aware)
+            // Step 3: Resolve spoken language + intent (role-aware)
+            var textLang = languageDetector.detect(transcript);
+            String effectiveLang = languageDetector.resolveEffectiveLanguage(
+                    transcription.language(), textLang);
+
             VoiceIntent intent = intentService.detectIntent(
                     transcript, resolvedSessionId, role);
 
@@ -79,25 +92,45 @@ public class AudioController {
             Map<String, Object> params = new HashMap<>(
                     intent.parameters() != null ? intent.parameters() : Map.of());
             params.put("sessionId", resolvedSessionId);
+            params.put("raw_text", transcript);
+            params.put("language", effectiveLang);
             VoiceIntent enriched = new VoiceIntent(
-                    intent.intent(), params, transcription.language(), intent.confidence());
+                    intent.intent(), params, effectiveLang, intent.confidence());
 
             // Step 5: Route
             CommandResult result = routerService.route(enriched, userId);
 
+            // Step 5b: Localize spoken response to exact detected spoken language
+            String spokenText = responseLocalizerService.localize(result, effectiveLang);
+
+            // Step 5c: Persist turn & distill RAG memory
+            ragPipelineService.recordTurnAndMemorize(
+                    resolvedSessionId, userId, transcript,
+                    result.messageEn(), result.messageUr(),
+                    intent.intent(), effectiveLang);
+
             // Step 6: Response
             Map<String, Object> responseData = new HashMap<>();
             responseData.put("transcript", transcript);
-            responseData.put("detectedLanguage", transcription.language());
+            responseData.put("detectedLanguage", effectiveLang);
+            responseData.put("language", effectiveLang);
+            responseData.put("spokenText", spokenText);
+            responseData.put("messageLocalized", spokenText);
             responseData.put("provider", transcription.provider());
             responseData.put("intent", intent.intent());
             responseData.put("confidence", intent.confidence());
             responseData.put("uiAction", toUiActionMap(result.uiAction()));
-            responseData.put("userRole", role != null ? role : "ANONYMOUS");
+            String effectiveUserRole = role;
+            if ((effectiveUserRole == null || effectiveUserRole.isBlank())
+                    && result.data() instanceof Map<?, ?> dataMap
+                    && dataMap.get("role") instanceof String resolvedRole
+                    && !resolvedRole.isBlank()) {
+                effectiveUserRole = resolvedRole;
+            }
+            responseData.put("userRole", effectiveUserRole != null ? effectiveUserRole : "ANONYMOUS");
             if (result.data() != null) responseData.put("result", result.data());
 
-            var voiceAudio = voiceEnricher.enrich(
-                    result.messageUr(), result.messageEn(), transcription.language());
+            var voiceAudio = voiceEnricher.enrichText(spokenText, effectiveLang);
             if (voiceAudio.available()) {
                 responseData.put("audio", Map.of(
                         "base64", voiceAudio.audioBase64(),

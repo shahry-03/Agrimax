@@ -22,6 +22,20 @@ import java.util.UUID;
 @Component
 public class NavigateHandler implements CommandHandler {
 
+    private static final Map<String, String> URDU_PAGE_LABELS = Map.ofEntries(
+            Map.entry("/", "ہوم"),
+            Map.entry("/marketplace", "مارکیٹ"),
+            Map.entry("/marketplace/sell", "فصل فروخت"),
+            Map.entry("/marketplace/deals", "سودے"),
+            Map.entry("/prices", "منڈی کے ریٹس"),
+            Map.entry("/wallet", "والیٹ"),
+            Map.entry("/my-posts", "میری پوسٹس"),
+            Map.entry("/my-bids", "میری بولیاں"),
+            Map.entry("/profile", "پروفائل"),
+            Map.entry("/notifications", "اطلاعات"),
+            Map.entry("/settings", "ترتیبات")
+    );
+
     @Override
     public String supportedIntent() {
         return "NAVIGATE";
@@ -40,17 +54,20 @@ public class NavigateHandler implements CommandHandler {
             );
         }
 
+        String labelUr = URDU_PAGE_LABELS.getOrDefault(target, pageLabel);
+
         log.info("Navigate request → {}", target);
 
         // Prepare response data
         Map<String, Object> data = new HashMap<>();
         data.put("target", target);
         data.put("label", pageLabel);
+        data.put("labelUr", labelUr);
 
         // Return success with navigation action
         return CommandResult.okWithAction(
                 "Opening " + pageLabel + ".",
-                "کھول رہا ہوں " + pageLabel + "۔",
+                labelUr + " کھول رہا ہوں۔",
                 UIAction.navigate(target, Map.of("source", "voice")),
                 data
         );

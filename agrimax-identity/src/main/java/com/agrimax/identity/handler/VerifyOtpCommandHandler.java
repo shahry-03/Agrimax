@@ -58,6 +58,10 @@ public class VerifyOtpCommandHandler implements CommandHandler {
 
             sessionManager.clearSession(sessionId);
 
+            String userRole = (response.role() != null && !response.role().isBlank())
+                    ? response.role()
+                    : "FARMER";
+
             return CommandResult.okWithAction(
                     "Login successful! Welcome to AgriMax.",
                     "لاگ ان کامیاب! ایگری میکس میں خوش آمدید۔",
@@ -69,7 +73,8 @@ public class VerifyOtpCommandHandler implements CommandHandler {
                             "accessToken", response.accessToken(),
                             "refreshToken", response.refreshToken(),
                             "userId", response.userId(),
-                            "name", response.name() != null ? response.name() : "Farmer"
+                            "name", response.name() != null ? response.name() : "Farmer",
+                            "role", userRole
                     )
             );
         } catch (Exception e) {

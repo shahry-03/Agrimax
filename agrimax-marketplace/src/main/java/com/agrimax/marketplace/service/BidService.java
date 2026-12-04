@@ -5,7 +5,9 @@ import com.agrimax.common.event.BidPlacedEvent;
 import com.agrimax.common.exception.BadRequestException;
 import com.agrimax.common.exception.ResourceNotFoundException;
 import com.agrimax.common.exception.UnauthorizedException;
+import com.agrimax.fintech.entity.Wallet;
 import com.agrimax.fintech.service.EscrowService;
+import com.agrimax.fintech.service.WalletService;
 import com.agrimax.marketplace.entity.Bid;
 import com.agrimax.marketplace.entity.Deal;
 import com.agrimax.marketplace.entity.SellPost;
@@ -32,6 +34,7 @@ public class BidService {
     private final SellPostRepository sellPostRepository;
     private final DealRepository dealRepository;
     private final EscrowService escrowService;
+    private final WalletService walletService;
     private final ApplicationEventPublisher eventPublisher;
 
     // ── Place bid ──
@@ -55,6 +58,14 @@ public class BidService {
         }
         if (post.getSellerId().equals(buyerId)) {
             throw new BadRequestException("You cannot bid on your own post");
+        }
+
+        Wallet buyerWallet = walletService.getOrCreateWallet(buyerId);
+        if (buyerWallet.getBalance().compareTo(bidPrice) < 0) {
+            throw new BadRequestException(
+                    "Insufficient wallet balance to place bid (available: Rs "
+                            + buyerWallet.getBalance() + ", bid: Rs " + bidPrice
+                            + "). Please top up your wallet first.");
         }
 
         Bid bid = Bid.builder()
@@ -100,6 +111,15 @@ public class BidService {
         if (!"PENDING".equalsIgnoreCase(bid.getStatus())) {
             throw new BadRequestException("Bid is " + bid.getStatus() + ", cannot accept");
         }
+
+        Wallet buyerWallet = walletService.getOrCreateWallet(bid.getBuyerId());
+        if (buyerWallet.getBalance().compareTo(bid.getBidPrice()) < 0) {
+            throw new BadRequestException(
+                    "Cannot accept bid: buyer has insufficient wallet balance (available: Rs "
+                            + buyerWallet.getBalance() + ", required: Rs " + bid.getBidPrice()
+                            + "). Buyer must top up their wallet before this bid can be accepted.");
+        }
+        walletService.getOrCreateWallet(sellerId);
 
         // 1. Create deal first (escrow needs dealId)
         Deal deal = Deal.builder()

@@ -43,6 +43,10 @@ public class LanguageDetector {
     // SCRIPT DETECTION PATTERNS
     // ══════════════════════════════════════════════════════════════
 
+    /** Sindhi-distinctive Arabic script letters (ٻ ڀ ٺ ٽ ٿ ڄ ڃ ڇ ڊ ڍ ڏ ڦ ڪ ڳ ڱ ڻ ۽ ۾) */
+    private static final Pattern SINDHI_SCRIPT =
+            Pattern.compile("[\\u067B\\u0680\\u067A\\u067D\\u067F\\u0684\\u0683\\u0687\\u068A\\u068D\\u068F\\u06A6\\u06AA\\u06B3\\u06B1\\u06BB\\u06FD\\u06FE]+");
+
     /** Urdu/Arabic script: \u0600–\u06FF (+ extended \u0750-\u077F) */
     private static final Pattern URDU_SCRIPT =
             Pattern.compile("[\\u0600-\\u06FF\\u0750-\\u077F]+");
@@ -146,6 +150,46 @@ public class LanguageDetector {
     }
 
     // ══════════════════════════════════════════════════════════════
+    // ROMAN SINDHI — WEIGHTED KEYWORDS & BIGRAMS
+    // ══════════════════════════════════════════════════════════════
+
+    private static final Map<String, Integer> ROMAN_SINDHI_WEIGHTS = buildRomanSindhiWeights();
+
+    private static Map<String, Integer> buildRomanSindhiWeights() {
+        Map<String, Integer> m = new HashMap<>();
+
+        // Weight 3: Highly unique to Roman Sindhi
+        List<String> w3 = List.of(
+                "aahe", "aahen", "aahy", "aahyan", "chha", "chho", "kithay", "kithe",
+                "ketro", "ketri", "ketra", "kanak", "chawar", "kapah", "phutti",
+                "kamand", "sarhon", "bataata", "basar", "tamata",
+                "bhaau", "bhao", "aghu", "agh",
+                "munhinjo", "munhnjo", "muhnjo", "tuhinjo", "tuhnje", "panhinjo",
+                "budhaayo", "budhayo", "budhai", "bataayo",
+                "kholyo", "kholio", "wango", "pucho", "mehrbani", "sain", "ada",
+                "watan", "moklo", "watho", "wathan", "vikno", "vikri", "sindhi"
+        );
+        w3.forEach(k -> m.put(k, 3));
+
+        // Weight 2: Strong Sindhi contextual signal
+        List<String> w2 = List.of(
+                "jo", "ji", "ja", "mein", "saan", "san", "te", "khe", "lai", "lae",
+                "aaj", "subuh", "sabhan", "fasal", "mandi", "qeemat", "keemat"
+        );
+        w2.forEach(k -> m.put(k, 2));
+
+        return Collections.unmodifiableMap(m);
+    }
+
+    private static final Set<String> ROMAN_SINDHI_BIGRAMS = Set.of(
+            "chha aahe", "chha aahy", "ketro aahe", "ketri aahe",
+            "kanak jo", "chawar jo", "kapah jo", "fasal jo",
+            "bhaau chha", "bhao chha", "aghu chha", "agh chha",
+            "qeemat chha", "keemat chha", "price chha",
+            "munhinjo wallet", "tuhinjo naalo", "mandi kholyo", "bhaau budhaayo"
+    );
+
+    // ══════════════════════════════════════════════════════════════
     // ENGLISH — WEIGHTED KEYWORDS
     // ══════════════════════════════════════════════════════════════
 
@@ -238,6 +282,7 @@ public class LanguageDetector {
     // ══════════════════════════════════════════════════════════════
 
     private final AtomicLong totalDetections = new AtomicLong();
+    private final AtomicLong sindhiCount = new AtomicLong();
     private final AtomicLong urduScriptCount = new AtomicLong();
     private final AtomicLong romanUrduCount = new AtomicLong();
     private final AtomicLong englishCount = new AtomicLong();
@@ -326,6 +371,7 @@ public class LanguageDetector {
         m.put("totalDetections", total);
         m.put("cacheHits", cacheHits.get());
         m.put("cacheSize", cache.size());
+        m.put("sindhi", sindhiCount.get());
         m.put("urduScript", urduScriptCount.get());
         m.put("hindiAsUrdu", hindiAsUrduCount.get());
         m.put("romanUrdu", romanUrduCount.get());
@@ -333,6 +379,7 @@ public class LanguageDetector {
         m.put("mixed", mixedCount.get());
 
         if (total > 0) {
+            m.put("sindhiPct", 100.0 * sindhiCount.get() / total);
             m.put("urduScriptPct", 100.0 * urduScriptCount.get() / total);
             m.put("romanUrduPct", 100.0 * romanUrduCount.get() / total);
             m.put("englishPct", 100.0 * englishCount.get() / total);
@@ -340,11 +387,54 @@ public class LanguageDetector {
         return m;
     }
 
+    private static final Set<String> SUPPORTED_SPOKEN_LANGUAGES = Set.of("en", "ur", "sd", "pa", "ps");
+
+    /**
+     * Resolve effective ISO 639-1 language by reconciling Whisper STT language with text-based detection.
+     */
+    public String resolveEffectiveLanguage(String whisperLang, DetectionResult textResult) {
+        String normalizedWhisper = normalizeWhisperLanguage(whisperLang);
+        boolean whisperSupported = normalizedWhisper != null && SUPPORTED_SPOKEN_LANGUAGES.contains(normalizedWhisper);
+
+        if (textResult != null && "sd".equals(textResult.language()) && textResult.confidence() >= 0.70) {
+            return "sd";
+        }
+
+        if (whisperSupported) {
+            if (textResult != null && textResult.confidence() >= 0.80) {
+                boolean contradiction =
+                        ("ur".equals(normalizedWhisper) && "en".equals(textResult.language()))
+                        || ("en".equals(normalizedWhisper) && !"en".equals(textResult.language()));
+                if (contradiction) {
+                    return textResult.language();
+                }
+            }
+            return normalizedWhisper;
+        }
+
+        return textResult != null ? textResult.language() : "en";
+    }
+
+    public String normalizeWhisperLanguage(String whisperLang) {
+        if (whisperLang == null || whisperLang.isBlank()) return null;
+        String lower = whisperLang.trim().toLowerCase(Locale.ROOT);
+        return switch (lower) {
+            case "unknown", "auto" -> null;
+            case "urdu", "ur", "hindi", "hi" -> "ur";
+            case "english", "en" -> "en";
+            case "sindhi", "sd" -> "sd";
+            case "punjabi", "pa" -> "pa";
+            case "pashto", "pushto", "ps" -> "ps";
+            default -> lower.length() > 2 ? lower.substring(0, 2) : lower;
+        };
+    }
+
     // ══════════════════════════════════════════════════════════════
     // LAYER 1: SCRIPT DETECTION
     // ══════════════════════════════════════════════════════════════
 
     private DetectionResult detectFromScript(String text) {
+        int sindhiChars = countChars(SINDHI_SCRIPT, text);
         int urduChars = countChars(URDU_SCRIPT, text);
         int hindiChars = countChars(DEVANAGARI_SCRIPT, text);
         int arabicDigitChars = countChars(ARABIC_DIGITS, text);
@@ -356,6 +446,11 @@ public class LanguageDetector {
 
         double urduRatio = (double) urduChars / totalChars;
         double hindiRatio = (double) hindiChars / totalChars;
+
+        // Distinctive Sindhi Arabic-script letters check BEFORE generic Urdu script
+        if (sindhiChars >= 1 && urduRatio > 0.2) {
+            return new DetectionResult("sd", 0.96, "sindhi-script");
+        }
 
         // Strong Urdu script signal (>50% Urdu chars)
         if (urduRatio > 0.5) {
@@ -370,7 +465,7 @@ public class LanguageDetector {
         }
 
         // Mixed script (Urdu + Latin) → lean Urdu
-        if (urduRatio > 0.2 && urduRatio < 0.5) {
+        if (urduRatio > 0.2 && urduRatio <= 0.5) {
             return new DetectionResult("ur", 0.75, "mixed-script-urdu-dominant");
         }
 
@@ -385,6 +480,7 @@ public class LanguageDetector {
         String[] tokens = text.toLowerCase().split("[^a-z]+");
         if (tokens.length == 0) return null;
 
+        int sindhiScore = 0;
         int urduScore = 0;
         int englishScore = 0;
         int meaningfulTokens = 0;
@@ -392,6 +488,9 @@ public class LanguageDetector {
         for (String token : tokens) {
             if (token.isBlank() || token.length() < 2) continue;
             meaningfulTokens++;
+
+            Integer sw = ROMAN_SINDHI_WEIGHTS.get(token);
+            if (sw != null) sindhiScore += sw;
 
             Integer uw = ROMAN_URDU_WEIGHTS.get(token);
             if (uw != null) urduScore += uw;
@@ -402,8 +501,25 @@ public class LanguageDetector {
 
         if (meaningfulTokens == 0) return null;
 
+        // Check distinctive Sindhi bigram/token winner first (avoids shared loanwords being swallowed by Urdu)
+        String lowerText = text.toLowerCase(Locale.ROOT);
+        int sindhiBigramHits = 0;
+        for (String bg : ROMAN_SINDHI_BIGRAMS) {
+            if (lowerText.contains(bg)) sindhiBigramHits++;
+        }
+        if ((sindhiBigramHits >= 1 && sindhiScore >= 3) || (sindhiScore >= 5 && sindhiScore >= urduScore && sindhiScore > englishScore)) {
+            double ratio = (double) sindhiScore / Math.max(1, sindhiScore + urduScore + englishScore);
+            double conf = Math.max(0.80, calibrateConfidence(Math.max(0.65, ratio), meaningfulTokens, 0.5));
+            return new DetectionResult("sd", conf, "roman-sindhi-tokens");
+        }
+
         int totalScore = urduScore + englishScore;
-        if (totalScore == 0) return null;
+        if (totalScore == 0) {
+            if (sindhiScore >= 3) {
+                return new DetectionResult("sd", 0.78, "roman-sindhi-tokens");
+            }
+            return null;
+        }
 
         double urduRatio = (double) urduScore / totalScore;
         double dominance = (double) Math.abs(urduScore - englishScore) / totalScore;
@@ -435,6 +551,14 @@ public class LanguageDetector {
 
     private DetectionResult detectFromBigrams(String text) {
         String lower = text.toLowerCase();
+
+        int sindhiHits = 0;
+        for (String bg : ROMAN_SINDHI_BIGRAMS) {
+            if (lower.contains(bg)) sindhiHits++;
+        }
+        if (sindhiHits >= 1) {
+            return new DetectionResult("sd", 0.85, "roman-sindhi-bigrams");
+        }
 
         int urduHits = 0;
         for (String bg : ROMAN_URDU_BIGRAMS) {
@@ -521,6 +645,7 @@ public class LanguageDetector {
 
     private void updateMetrics(DetectionResult r) {
         switch (r.reason()) {
+            case "sindhi-script", "roman-sindhi-tokens", "roman-sindhi-bigrams" -> sindhiCount.incrementAndGet();
             case "urdu-script" -> urduScriptCount.incrementAndGet();
             case "hindi-script-as-urdu" -> hindiAsUrduCount.incrementAndGet();
             case "roman-urdu-tokens",
@@ -543,13 +668,14 @@ public class LanguageDetector {
     // ══════════════════════════════════════════════════════════════
 
     /**
-     * @param language   ISO 639-1: "ur" (Urdu) or "en" (English)
+     * @param language   ISO 639-1: "ur" (Urdu), "en" (English), "sd" (Sindhi), etc.
      * @param confidence 0.0 to 1.0
      * @param reason     Detection method (for logging/observability)
      */
     public record DetectionResult(String language, double confidence, String reason) {
         public boolean isUrdu()    { return "ur".equals(language); }
         public boolean isEnglish() { return "en".equals(language); }
+        public boolean isSindhi()  { return "sd".equals(language); }
         public boolean isHighConfidence() { return confidence >= 0.75; }
     }
 }

@@ -89,7 +89,7 @@ agrimax:
         base-url: https://api.groq.com/openai/v1
         # ⚡ Note: agar 404 aaye to https://console.groq.com/playground
         #    pe available model check karo. Koi na mile to fallback works.
-        model: llama-3.3-70b-versatile
+        model: qwen/qwen3.8-27b
 
     whisper:
       max-audio-size-mb: 25
@@ -117,6 +117,17 @@ agrimax:
         api-key: ${AZURE_TTS_API_KEY:}
         region: ${AZURE_TTS_REGION:eastus}
         output-format: audio-24khz-48kbitrate-mono-mp3
+      google-free:
+        enabled: ${GOOGLE_FREE_TTS_ENABLED:true}
+
+    rag:
+      enabled: ${RAG_ENABLED:true}
+      embedding-model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
+      chunk-size: 600
+      chunk-overlap: 100
+      top-k: 5
+      recent-turns: 10
+      min-score: 0.12
 
   # ── Voice ──
   voice:

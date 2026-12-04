@@ -33,6 +33,9 @@ public class Deal {
     @Column(length = 20) @Builder.Default
     private String status = "PENDING";
 
+    @Transient
+    private String escrowStatus;
+
     @Column(name = "completed_at") private Instant completedAt;
 
     @CreationTimestamp @Column(name = "created_at", updatable = false)
